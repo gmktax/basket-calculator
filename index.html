@@ -259,6 +259,9 @@ button.tag:hover{background:rgba(255,255,255,.28)}
 .ivl{border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .iv{display:flex;align-items:center;padding:11px 16px;border-top:1px solid #eef1f6}
 .iv:first-child{border-top:0}
+.wacbox{display:flex;gap:8px;align-items:flex-start;margin:-6px 0 14px;padding:10px 12px;border-radius:10px;background:#fdf2e1;color:#7a4a05;font-size:12.5px;line-height:1.5}
+.iv .v small.orig{font-size:12px;font-weight:600;color:var(--faint);margin-right:2px}
+.wactag{font-size:10.5px;font-weight:800;letter-spacing:.04em;color:#a85a06;background:#fdf2e1;border:1px solid #f3d6a6;border-radius:6px;padding:2px 6px}
 .iv.def{background:#f6f3ff}.iv.def .v{color:#4b2a9b}
 .defrow{display:flex;align-items:center;gap:8px;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:#f6f3ff;border:1px solid #ddd5f0;font-size:13px}
 .defrow span{flex:1;display:flex;align-items:center;gap:6px;color:#4b2a9b;white-space:nowrap}
@@ -440,10 +443,11 @@ const decimalsOf = s => { s = String(s).replace(/,/g, ''); const i = s.indexOf('
 // Total baskets = ROUND(Shares outstanding ÷ Shares per basket, 0)
 // Interval      = ROUND(Total baskets × interval %, 0)
 // Default framework (per client): Interval 1 = fixed number of baskets (normally 1); the % intervals move to Interval 2, 3, …
-function calc(spb, so, intervals, def = null) {
+// WAC (bond funds): each % interval is scaled by the class weight = class TNA ÷ fund TNA (all classes); the Default interval stays fixed
+function calc(spb, so, intervals, def = null, w = null) {
   if (!(spb > 0) || !(so > 0)) return null;
   const raw = so / spb, baskets = xlRound(raw, 0), off = def === null ? 0 : 1;
-  const rows = intervals.map((p, i) => ({ n: i + 1 + off, pct: p, v: xlRound(baskets * p / 100, 0) }));
+  const rows = intervals.map((p, i) => ({ n: i + 1 + off, pct: p, o: xlRound(baskets * p / 100, 0), v: xlRound(baskets * p / 100 * (w === null ? 1 : w), 0) }));
   if (def !== null) rows.unshift({ n: 1, pct: null, v: def });
   return { raw, baskets, rows };
 }
@@ -452,6 +456,18 @@ const MAX_TOTAL = 8;                                                     // max 
 const isDefFw = c => !!c && c.framework === 'default';
 const defFor = (c, k) => isDefFw(c) ? (k.defB !== null && k.defB !== undefined ? k.defB : c.defB) : null;
 const kdef = k => defFor(C(data, ui.cid), k);
+const isBond = f => f.classes.length > 0 && f.classes.every(k => k.spb === 1);
+const wacOn = (c, f) => !!c && !!c.wac && isBond(f);
+// own = this class's TNA to use (e.g. typed but not saved yet); others come from today's saved figures
+function wacInfo(c, f, k, own) {
+  if (!wacOn(c, f)) return null;
+  const mine = own !== undefined && own !== null ? own : (k.days[DAY] || {}).tna;
+  if (!(mine > 0)) return null;
+  let tot = 0, missing = [];
+  f.classes.forEach(x => { const t = x.id === k.id ? mine : (x.days[DAY] || {}).tna; if (t > 0) tot += t; else missing.push(x.name); });
+  return { w: tot > 0 ? mine / tot : 1, missing };
+}
+const kw = (f, k, own) => { const i = wacInfo(C(data, ui.cid), f, k, own); return i ? i.w : null; };
 const maxPct = c => isDefFw(c) ? MAX_TOTAL - 1 : MAX_TOTAL;
 function navMismatch(tna, so, navStr) {
   const nav = parseNum(navStr);
@@ -503,7 +519,7 @@ function normalize0(d) {
   const arr = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object').slice(0, 500);
   return { version: 1, rev: clean(d.rev, 40) || uid(), updatedAt: clean(d.updatedAt, 40) || new Date().toISOString(),
     clients: arr(d.clients).map(c => ({ id: safeId(c.id), name: clean(c.name, 120) || 'Unnamed client', source: SOURCES[c.source] ? c.source : 'json',
-      framework: c.framework === 'default' ? 'default' : 'standard', defB: Number.isFinite(+c.defB) && +c.defB >= 0 && c.defB !== '' && c.defB !== null && c.defB !== undefined ? +c.defB : 1,
+      wac: c.wac === true, framework: c.framework === 'default' ? 'default' : 'standard', defB: Number.isFinite(+c.defB) && +c.defB >= 0 && c.defB !== '' && c.defB !== null && c.defB !== undefined ? +c.defB : 1,
       funds: arr(c.funds).map(f => ({ id: safeId(f.id), fundId: clean(f.fundId, 40), name: clean(f.name, 160), person: clean(f.person, 60), imports: cleanImports(f.imports),
         classes: arr(f.classes).map(k => ({ id: safeId(k.id), name: clean(k.name, 60) || 'Class', code: clean(k.code, 20), defB: k.defB === null || k.defB === undefined || k.defB === '' || !(+k.defB >= 0) ? null : +k.defB, isin: clean(k.isin, 20).toUpperCase(),
           spb: +k.spb > 0 ? +k.spb : 0, intervals: cleanInts(k.intervals), days: cleanDays(k.days) })) })) })) };
@@ -721,7 +737,7 @@ function filteredFunds(c) {
     (!q || [f.fundId, f.name, f.person].some(x => String(x || '').toLowerCase().includes(q))));
 }
 function classRow(f, k) {
-  const day = k.days[DAY], r = day ? calc(k.spb, day.so, k.intervals, kdef(k)) : null, err = classError(f, k);
+  const day = k.days[DAY], r = day ? calc(k.spb, day.so, k.intervals, kdef(k), kw(f, k)) : null, err = classError(f, k);
   let st;
   if (err) st = `<span class="st bad" title="${esc(err.msg)}">${ic('alert', 14)} ${esc(err.msg)}</span>`;
   else if (r) st = `<span class="st ok">${ic('check', 14)} ${fmtN(r.baskets, 0)} baskets</span>`;
@@ -744,7 +760,7 @@ function fundListHtml(c) {
       <div class="fund-head" data-act="toggle-fund" data-fid="${f.id}" title="${open ? 'Hide' : 'Show'} classes">
         <span class="fchev">${ic('chevR', 18)}</span>
         <div class="fh-main">
-          <div class="fh-top"><span class="fidbig">${esc(f.fundId || '—')}</span><span class="fname">${f.name ? esc(f.name) : '<i style="color:var(--bad)">Name missing — upload its file</i>'}</span></div>
+          <div class="fh-top"><span class="fidbig">${esc(f.fundId || '—')}</span>${wacOn(c, f) ? '<span class="wactag" title="Bond fund: interval baskets weighted by class Total Net Assets">WAC</span>' : ''}<span class="fname">${f.name ? esc(f.name) : '<i style="color:var(--bad)">Name missing — upload its file</i>'}</span></div>
           <div class="fh-sub"><span class="pchip">${ic('user', 12)} ${f.person ? esc(f.person) : 'No person set'}</span> <span class="dot">·</span> ${plural(f.classes.length, 'class', 'classes')}
             ${imp ? `<span class="dot">·</span> ${ic('file', 12)} JSON uploaded ${fmtTime(imp.at)}${imp.valDate ? ' · val. date ' + fmtD(imp.valDate) : ''}` : ''}</div>
         </div>
@@ -876,6 +892,7 @@ function renderClient(pg, c) {
     <input type="file" id="jsonFile" accept="${c.source === 'holding' ? '.xlsx,.xls,.csv' : '.json,application/json'}" multiple class="hidden">
     <div class="title"><div><h2>${esc(c.name)}</h2><p>${plural(c.funds.length, 'fund')}${ks.length ? ` · <b>${done} of ${ks.length}</b> classes done for ${shortDate()}` : ''}${c.funds.some(f => openErrors(f).length) ? ` · <b style="color:var(--bad)">${c.funds.filter(f => openErrors(f).length).length} fund(s) with errors</b>` : ''}</p></div>
       <span class="sp"></span>
+      ${c.wac ? `<span class="srctag" style="align-self:center;background:#fdf2e1;color:#a85a06" title="Bond funds use class-weighted interval baskets">WAC on</span>` : ''}
       ${isDefFw(c) ? `<span class="srctag" style="align-self:center" title="Interval 1 = ${c.defB} basket(s), then the % intervals">Default framework</span>` : ''}
       <button class="btn ghost sm" data-act="edit-client" data-cid="${c.id}">${ic('pencil', 14)} Edit</button></div>
     ${ks.length ? (clientReady(c) ? `<div class="ready" style="margin:0 0 16px">${ic('check', 16)} All funds filed for today — the Excel is ready<button class="btn primary sm" data-act="final-excel" data-cid="${c.id}">${ic('download', 14)} Download Excel</button></div>`
@@ -944,10 +961,13 @@ function resultHtml(k, d) {
   if ([tna, parseNum(d.nav), so].some(Number.isNaN)) return `<div class="d-empty">One of the numbers has a typo. Use only digits, commas and one decimal point.</div>`;
   if (!(k.spb > 0)) return `<div class="d-empty">Set the shares per basket first (click the pencil at the top).</div>`;
   if (!(so > 0)) return `<div class="d-empty">Type the <b>Shares outstanding</b> above and the baskets appear here.</div>`;
-  const r = calc(k.spb, so, k.intervals, kdef(k)), mm = navMismatch(tna, so, d.nav);
+  const f = ui.drawer ? F(data, ui.cid, ui.drawer.fid) : null, wi = f ? wacInfo(C(data, ui.cid), f, k, tna > 0 ? tna : null) : null;
+  const r = calc(k.spb, so, k.intervals, kdef(k), wi ? wi.w : null), mm = navMismatch(tna, so, d.nav);
   return `<div class="total"><span class="l">Total number of baskets</span><span class="v num">${fmtN(r.baskets, 0)}</span></div>
     <div class="working num">${fmtN(so, 4)} shares ÷ ${fmtN(k.spb, 4)} per basket = ${fmtN(r.raw, 2)} → rounded to ${fmtN(r.baskets, 0)}</div>
-    ${r.rows.length ? `<div class="ivl">${r.rows.map(x => `<div class="iv ${x.pct === null ? 'def' : ''}"><span class="n">Interval ${x.n} <small>(${x.pct === null ? 'Default · fixed' : x.pct + '%'})</small></span><span class="v">${fmtN(x.v, 0)}</span></div>`).join('')}</div>`
+    ${wi ? `<div class="wacbox">${ic('percent', 15)}<span><b>WAC on · class weight ${(wi.w * 100).toFixed(4)}%</b> (this class's Total Net Assets ÷ all classes of the fund). Each % interval = baskets × % × weight; the original figure is shown small.
+      ${wi.missing.length ? `<br><b style="color:var(--warn)">Provisional</b> — still waiting for today's figures of: ${esc(wi.missing.join(', '))}.` : ''}</span></div>` : ''}
+    ${r.rows.length ? `<div class="ivl">${r.rows.map(x => `<div class="iv ${x.pct === null ? 'def' : ''}"><span class="n">Interval ${x.n} <small>(${x.pct === null ? 'Default · fixed' : x.pct + '%'})</small></span><span class="v">${wi && x.pct !== null ? `<small class="orig">${fmtN(x.o, 0)} →</small> ` : ''}${fmtN(x.v, 0)}</span></div>`).join('')}</div>`
       : `<div class="d-empty">No intervals yet. Click <b>Edit intervals</b> to add 1%, 2%, 5%…</div>`}
     ${mm !== null ? `<div class="warnbox">${ic('alert', 16)}<span>Please re-check: Total Net Assets ÷ Shares outstanding = <b>${fmtN(mm, 4)}</b>, which doesn't match the NAV per share you typed. One number may be from the wrong row or day.</span></div>` : ''}`;
 }
@@ -963,14 +983,14 @@ function saveDay() {
   if (!(tna > 0) || !(nav > 0) || !(so > 0)) { toast('Please fill all three figures with valid numbers', true); return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(D.draft.valDate || '')) { toast('Please pick the val. date (calendar button in the blue box)', true); return; }
   const day = DAY, at = new Date().toISOString(), navStr = clean(D.draft.nav, 30).replace(/,/g, ''), valDate = /^\d{4}-\d{2}-\d{2}$/.test(D.draft.valDate || '') ? D.draft.valDate : '';
-  const k = KL(data, cid, fid, kid), r = calc(k.spb, so, k.intervals, kdef(k));
+  const k = KL(data, cid, fid, kid), r = calc(k.spb, so, k.intervals, kdef(k), kw(F(data, cid, fid), k, tna));
   D.dirty = false;
   commit(d => { const x = KL(d, cid, fid, kid); if (!x) return; x.days[day] = { tna, nav, navStr, so, at, valDate, src: 'manual' }; x.days = cleanDays(x.days); },
     r ? `Saved — ${fmtN(r.baskets, 0)} baskets for ${k.name}` : 'Saved');
 }
 async function copyResult() {
   const D = ui.drawer, f = F(data, ui.cid, D.fid), k = KL(data, ui.cid, D.fid, D.kid);
-  const so = parseNum(D.draft.so), r = calc(k.spb, so, k.intervals, kdef(k));
+  const so = parseNum(D.draft.so), r = calc(k.spb, so, k.intervals, kdef(k), kw(f, k, parseNum(D.draft.tna)));
   if (!r) { toast('Fill the figures first', true); return; }
   const lines = [['Fund ID', `${f.fundId} – ${k.name}${k.isin ? ' – ' + k.isin : ''}`], ['Val. date', fmtD(D.draft.valDate)], ['Number of Shares per Basket', k.spb], ['totalNetAssets', parseNum(D.draft.tna) ?? ''],
     ['navPerShare', parseNum(D.draft.nav) ?? ''], ['sharesOutstanding', so], ['Total Number of Baskets:', r.baskets], ...r.rows.map(x => [ivLabel(x), x.v])];
@@ -1107,7 +1127,7 @@ function loadScript(src) { return new Promise((res, rej) => { const s = document
 async function downloadFinal(cid) {
   const c = C(data, cid); if (!c) return;
   if (!clientReady(c)) { toast('Some classes are still pending today', true); return; }
-  const res = new Map(); c.funds.forEach(f => f.classes.forEach(k => res.set(k.id, calc(k.spb, k.days[DAY].so, k.intervals, defFor(c, k)))));
+  const res = new Map(); c.funds.forEach(f => f.classes.forEach(k => { const wi = wacInfo(c, f, k); res.set(k.id, calc(k.spb, k.days[DAY].so, k.intervals, defFor(c, k), wi ? wi.w : null)); }));
   const maxN = Math.max(0, ...[...res.values()].map(r => r.rows.length));
   // label "Interval 2 (1%)" when every class has the same interval at that position, else just "Interval 2"
   const ivHead = [...Array(maxN)].map((_, i) => { const ls = [...new Set([...res.values()].map(r => r.rows[i] && ivLabel(r.rows[i])).filter(Boolean))]; return ls.length === 1 ? ls[0] : `Interval ${i + 1}`; });
@@ -1154,6 +1174,7 @@ function openSettings() {
       <div class="conn ${m === 'live' ? 'ok' : 'bad'}">${ic(m === 'live' ? 'check' : 'alert', 15)} ${m === 'live' ? 'Team sync is ON — every save is shared with the whole team' : 'Team sync is not set up — changes stay on this device only'}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn ghost sm" data-act="framework">${ic('layers', 14)} Default framework</button>
+        <button class="btn ghost sm" data-act="wac">${ic('percent', 14)} WAC basket calculation</button>
         <button class="btn ghost sm" data-act="sync-setup">${ic('key', 14)} Team sync setup (admin)</button>
         <button class="btn ghost sm" data-act="export">${ic('download', 14)} Backup (JSON)</button>
         <button class="btn ghost sm" data-act="import">${ic('upload', 14)} Import data (replaces all)</button>
@@ -1162,6 +1183,27 @@ function openSettings() {
       </div>
     </div>
     <div class="mf"><button class="btn primary" data-act="close-modal">Done</button></div>`);
+}
+function openWac() {
+  openModal(`
+    <div class="mh"><div class="m-ic">${ic('percent', 18)}</div><div><h3>WAC basket calculation</h3><p>Class-weighted baskets for bond funds — saved for good</p></div><button class="icon-btn" data-act="close-modal">${ic('x', 18)}</button></div>
+    <div class="mb">
+      <div class="note" style="margin-bottom:14px"><b>What changes for a ticked client:</b><ol>
+        <li>Only <b>bond funds</b> are affected: funds where every class has 1 share per basket.</li>
+        <li>Class weight = the class's Total Net Assets ÷ Total Net Assets of all classes of the fund (today's figures).</li>
+        <li>Each % interval = Total baskets × Interval % × Class weight (rounded). Interval 1 (Default) stays fixed.</li>
+        <li>The weights are final only once every class of the fund has today's figures. The Excel download already waits for that.</li></ol></div>
+      ${data.clients.map(c => { const nb = c.funds.filter(isBond).length; return `<label class="fwrow"><input type="checkbox" data-wac="${c.id}" ${c.wac ? 'checked' : ''}><b>${esc(c.name)}</b>
+        <span class="sp"></span><span style="font-size:12px;color:var(--muted)">${nb ? plural(nb, 'bond fund') + ': ' + esc(c.funds.filter(isBond).map(f => f.fundId).join(', ')) : 'no bond funds'}</span></label>`; }).join('') || '<div class="note">No clients yet.</div>'}
+    </div>
+    <div class="mf"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="save-wac">${ic('check', 15)} Save</button></div>`);
+}
+async function saveWac() {
+  const set = {}; data.clients.forEach(c => set[c.id] = $(`[data-wac="${c.id}"]`).checked);
+  const moving = data.clients.filter(c => set[c.id] !== !!c.wac);
+  if (moving.length && !(await confirmBox('Change WAC basket calculation?', moving.map(c => `${c.name}: ${set[c.id] ? 'switch ON' : 'switch OFF'}`).join(' · ') + '. This applies for the whole team.', 'Yes, change'))) return;
+  closeModal();
+  commit(d => d.clients.forEach(c => { if (c.id in set) c.wac = set[c.id]; }), 'WAC setting saved');
 }
 function openFramework() {
   openModal(`
@@ -1283,6 +1325,8 @@ document.addEventListener('click', async e => {
     case 'lock': lockNow(); break;
     case 'sync-setup': openSyncSetup(); break;
     case 'framework': openFramework(); break;
+    case 'wac': openWac(); break;
+    case 'save-wac': saveWac(); break;
     case 'save-framework': saveFramework(); break;
     case 'gen-key': genTeamKey(); break;
     case 'copy-key': { const t = $('#k-code'); t.select(); try { await navigator.clipboard.writeText(t.value); } catch (e) { document.execCommand('copy'); } toast('Copied — paste it into index.html'); break; }
