@@ -259,6 +259,7 @@ button.tag:hover{background:rgba(255,255,255,.28)}
 .ivl{border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .iv{display:flex;align-items:center;padding:11px 16px;border-top:1px solid #eef1f6}
 .iv:first-child{border-top:0}
+.flnote{display:flex;gap:7px;align-items:flex-start;margin:-4px 0 12px;padding:8px 10px;border-radius:9px;background:#eef4ff;color:#1d3b9e;font-size:12px}
 .wacbox{display:flex;gap:8px;align-items:flex-start;margin:-6px 0 14px;padding:10px 12px;border-radius:10px;background:#fdf2e1;color:#7a4a05;font-size:12.5px;line-height:1.5}
 .iv .v small.orig{font-size:12px;font-weight:600;color:var(--faint);margin-right:2px}
 .wactag{font-size:10.5px;font-weight:800;letter-spacing:.04em;color:#a85a06;background:#fdf2e1;border:1px solid #f3d6a6;border-radius:6px;padding:2px 6px}
@@ -373,7 +374,7 @@ const CONFIG = {
   // Shared data lives in its own PRIVATE repo. owner is auto-detected from <owner>.github.io if left blank.
   github: { owner: '', repo: 'basket-data', branch: 'main', path: 'data.json' },
   pollSeconds: 45,
-  defaultIntervals: [1, 2, 5, 10, 50],
+  defaultIntervals: [1, 2, 3, 4, 5, 10, 50],          // % intervals → Interval 2…8 (Interval 1 = Default, 1 basket)
   keepDays: 60,
   reportStudioUrl: 'https://gmktax.github.io/report-studio/'
 };
@@ -467,6 +468,8 @@ function wacInfo(c, f, k, own) {
   f.classes.forEach(x => { const t = x.id === k.id ? mine : (x.days[DAY] || {}).tna; if (t > 0) tot += t; else missing.push(x.name); });
   return { w: tot > 0 ? mine / tot : 1, missing };
 }
+// BlackRock (JSON) equity fund with several classes → all three daily figures are whole-fund (Class 0)
+const fundLevel = (c, f) => !!c && c.source === 'json' && !isBond(f) && f.classes.length > 1;
 const kw = (f, k, own) => { const i = wacInfo(C(data, ui.cid), f, k, own); return i ? i.w : null; };
 const maxPct = c => isDefFw(c) ? MAX_TOTAL - 1 : MAX_TOTAL;
 function navMismatch(tna, so, navStr) {
@@ -506,7 +509,7 @@ function cleanDays(o) {
   const out = {}; if (!o || typeof o !== 'object') return out;
   Object.keys(o).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort().slice(-CONFIG.keepDays).forEach(k => {
     const v = o[k] || {}; const tna = +v.tna, nav = +v.nav, so = +v.so;
-    if (tna > 0 && nav > 0 && so > 0) out[k] = { tna, nav, navStr: clean(v.navStr, 30) || String(nav), so, at: clean(v.at, 40),
+    if (tna > 0 && nav > 0 && so > 0) out[k] = { tna, nav, navStr: clean(v.navStr, 30) || String(nav), so, at: clean(v.at, 40), ...(+v.classTna > 0 ? { classTna: +v.classTna } : {}),
       valDate: /^\d{4}-\d{2}-\d{2}$/.test(v.valDate || '') ? v.valDate : '', src: v.src === 'json' ? 'json' : 'manual', err: clean(v.err, 200) };
   });
   return out;
@@ -517,9 +520,9 @@ function normalize(d) {
 }
 function normalize0(d) {
   const arr = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object').slice(0, 500);
-  return { version: 1, rev: clean(d.rev, 40) || uid(), updatedAt: clean(d.updatedAt, 40) || new Date().toISOString(),
+  return { version: 1, std8: d.std8 === true, rev: clean(d.rev, 40) || uid(), updatedAt: clean(d.updatedAt, 40) || new Date().toISOString(),
     clients: arr(d.clients).map(c => ({ id: safeId(c.id), name: clean(c.name, 120) || 'Unnamed client', source: SOURCES[c.source] ? c.source : 'json',
-      wac: c.wac === true, framework: c.framework === 'default' ? 'default' : 'standard', defB: Number.isFinite(+c.defB) && +c.defB >= 0 && c.defB !== '' && c.defB !== null && c.defB !== undefined ? +c.defB : 1,
+      wac: c.wac === true, framework: c.framework === 'standard' ? 'standard' : 'default', defB: Number.isFinite(+c.defB) && +c.defB >= 0 && c.defB !== '' && c.defB !== null && c.defB !== undefined ? +c.defB : 1,
       funds: arr(c.funds).map(f => ({ id: safeId(f.id), fundId: clean(f.fundId, 40), name: clean(f.name, 160), person: clean(f.person, 60), imports: cleanImports(f.imports),
         classes: arr(f.classes).map(k => ({ id: safeId(k.id), name: clean(k.name, 60) || 'Class', code: clean(k.code, 20), defB: k.defB === null || k.defB === undefined || k.defB === '' || !(+k.defB >= 0) ? null : +k.defB, isin: clean(k.isin, 20).toUpperCase(),
           spb: +k.spb > 0 ? +k.spb : 0, intervals: cleanInts(k.intervals), days: cleanDays(k.days) })) })) })) };
@@ -788,6 +791,7 @@ async function readNavFile(file) {
     const H = rows[hi].map(v => String(v).trim().toLowerCase()), col = n => H.indexOf(n);
     const c = { date: col('nav date'), isin: col('isin'), cur: col('currency'), nps: col('nav per share'), nav: col('nav'), so: col('shares in issue') };
     if (Object.values(c).some(i => i < 0)) continue;
+    c.ta = col('total assets');                                  // col T = whole-fund NAV (USD), same on every class row of the fund
     const map = new Map();
     rows.slice(hi + 1).forEach(r => { if (String(r[c.cur]).trim().toUpperCase() !== 'USD') return; const isin = String(r[c.isin]).trim().toUpperCase(); if (isin && !map.has(isin)) map.set(isin, r); });
     const toIso = v => { if (typeof v === 'number') { const d = X.SSF.parse_date_code(v); return d ? `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}` : ''; }
@@ -805,6 +809,8 @@ async function handleNavFiles(files, fid) {
   let good = 0, bad = 0; const at = new Date().toISOString();
   funds.forEach(f => {
     const rows = [], errors = []; let valDate = '';
+    const bond = isBond(f);
+    const sumTot = f.classes.reduce((a, k) => { const r = k.isin && nf.map.get(k.isin.toUpperCase()); return a + ((r && jnum(r[nf.c.nav])) || 0); }, 0);
     f.classes.forEach(k => {
       if (!k.isin) { errors.push({ kid: k.id, code: k.code, msg: 'No ISIN set for this class' }); return; }
       const r = nf.map.get(k.isin.toUpperCase());
@@ -813,7 +819,8 @@ async function handleNavFiles(files, fid) {
       if (!tna || !nav || !so) { errors.push({ kid: k.id, code: k.code, msg: 'Figures missing in file' }); return; }
       valDate = valDate || vd;
       if (navMismatch(tna, so, String(nav)) !== null) errors.push({ kid: k.id, code: k.code, msg: 'NAV does not tie — check' });
-      rows.push({ kid: k.id, day: { tna, nav, navStr: String(nav), so, at, valDate: vd, src: 'json' }, setCode: '' });
+      const fundTot = (nf.c.ta >= 0 && jnum(r[nf.c.ta])) || sumTot;
+      rows.push({ kid: k.id, day: { tna: bond ? tna : fundTot, classTna: tna, nav, navStr: String(nav), so, at, valDate: vd, src: 'json' }, setCode: '' });
     });
     if (!f.classes.length) return;
     applyJson(cid, f.id, { rows, errors, valDate, at, file: file.name, fundName: '' });
@@ -835,6 +842,10 @@ function readJson(f, j, fileName) {
   if (!sameId(h.accountNumber, f.fundId)) return { fatal: `${fileName} is for fund ${h.accountNumber || '?'}, not ${f.fundId}.` };
   const valDate = /^\d{4}-\d{2}-\d{2}$/.test(h.valuationDate || '') ? h.valuationDate : '';
   const at = new Date().toISOString(), rows = [], errors = [], used = new Set();
+  // Equity funds: Total Net Assets = whole fund (ClassCode 0 line, else the sum of the classes). Bond funds keep each class's own TNA (needed for WAC).
+  const c0 = j.nav.find(x => x && String(x.ClassCode ?? '').trim() === '0');
+  const fundTot = (c0 && jnum(c0.totalNetAssets)) || navs.reduce((a, x) => a + (jnum(x.totalNetAssets) || 0), 0);
+  const bond = isBond(f);
   f.classes.forEach(k => {
     let e = k.code ? navs.find(x => String(x.ClassCode).trim() === k.code) : null;
     if (!e && !k.code) e = navs.find(x => String(x.ClassName || '').trim().toLowerCase() === k.name.trim().toLowerCase()) || (f.classes.length === 1 && navs.length === 1 ? navs[0] : null);
@@ -842,8 +853,12 @@ function readJson(f, j, fileName) {
     used.add(e);
     const tna = jnum(e.totalNetAssets), nav = jnum(e.navPerShare), so = jnum(e.sharesOutstanding);
     if (!tna || !nav || !so) { errors.push({ kid: k.id, code: k.code, msg: 'Figures missing in JSON' }); return; }
-    const day = { tna, nav, navStr: String(nav), so, at, valDate, src: 'json' };
-    if (navMismatch(tna, so, String(nav)) !== null) errors.push({ kid: k.id, code: k.code, msg: 'NAV does not tie — check' });
+    // BlackRock equity funds: take ALL THREE figures from the ClassCode 0 line (whole fund). Bond funds keep class-wise figures (WAC).
+    const z = !bond && c0 ? { tna: jnum(c0.totalNetAssets), nav: jnum(c0.navPerShare), so: jnum(c0.sharesOutstanding) } : null;
+    if (z && (!z.tna || !z.nav || !z.so)) { errors.push({ kid: k.id, code: k.code, msg: 'Class 0 figures missing in JSON' }); return; }
+    const day = z ? { tna: z.tna, nav: z.nav, navStr: String(z.nav), so: z.so, classTna: tna, at, valDate, src: 'json' }
+                  : { tna: bond ? tna : fundTot, classTna: tna, nav, navStr: String(nav), so, at, valDate, src: 'json' };
+    if (navMismatch(z ? z.tna : tna, day.so, String(day.nav)) !== null) errors.push({ kid: k.id, code: k.code, msg: 'NAV does not tie — check' });
     rows.push({ kid: k.id, day, setCode: k.code ? '' : String(e.ClassCode ?? '').trim() });
   });
   navs.filter(x => !used.has(x)).forEach(x => errors.push({ kid: '', code: String(x.ClassCode ?? '?'), msg: `Class code ${x.ClassCode ?? '?'} (${x.ClassName || 'no name'}) is in the JSON but not set up here` }));
@@ -945,9 +960,10 @@ function renderDrawer() {
         : (s0 && s0.src === 'json' ? `<div class="okbox">${ic('check', 16)}<span>Captured from JSON at ${fmtTime(s0.at)}</span></div>` : ''); })()}
       <div class="hrule"></div>
       <div class="sec-t">Today's figures · ${shortDate()} <span class="sp"></span><span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--faint)">blank again at midnight</span></div>
-      ${field('tna', 'Total Net Assets', 'e.g. 307,528,885.80')}
-      ${field('nav', 'NAV per share', 'e.g. 104.65')}
-      ${field('so', 'Shares outstanding', 'e.g. 2,938,549')}
+      ${(() => { const fl = fundLevel(C(data, ui.cid), f), tag = fl ? ' — whole fund (Class 0)' : ''; return field('tna', isBond(f) ? 'Total Net Assets — this class' : (f.classes.length > 1 ? 'Total Net Assets — whole fund' + (fl ? ' (Class 0)' : ' (all classes)') : 'Total Net Assets'), 'e.g. 307,528,885.80')
+        + (fl ? `<div class="flnote">${ic('alert', 14)} BlackRock: NAV per share and Shares outstanding below are the <b>whole fund (Class 0)</b> figures, not this class's.</div>` : ''); })()}
+      ${field('nav', 'NAV per share' + (fundLevel(C(data, ui.cid), f) ? ' — whole fund (Class 0)' : ''), 'e.g. 104.65')}
+      ${field('so', 'Shares outstanding' + (fundLevel(C(data, ui.cid), f) ? ' — whole fund (Class 0)' : ''), 'e.g. 2,938,549')}
       <div class="hrule"></div>
       <div class="sec-t">Result <span class="sp"></span><button class="btn soft sm" data-act="intervals">${ic('percent', 13)} Edit intervals</button></div>
       <div id="dres">${resultHtml(k, D.draft)}</div>
@@ -962,7 +978,11 @@ function resultHtml(k, d) {
   if (!(k.spb > 0)) return `<div class="d-empty">Set the shares per basket first (click the pencil at the top).</div>`;
   if (!(so > 0)) return `<div class="d-empty">Type the <b>Shares outstanding</b> above and the baskets appear here.</div>`;
   const f = ui.drawer ? F(data, ui.cid, ui.drawer.fid) : null, wi = f ? wacInfo(C(data, ui.cid), f, k, tna > 0 ? tna : null) : null;
-  const r = calc(k.spb, so, k.intervals, kdef(k), wi ? wi.w : null), mm = navMismatch(tna, so, d.nav);
+  // NAV check: TNA ÷ shares = NAV per share only works with the class's own TNA. Equity multi-class funds hold the whole-fund TNA,
+  // so use the class TNA captured from the file; if it was typed by hand, skip the check.
+  const eqMulti = f && !isBond(f) && f.classes.length > 1 && !fundLevel(C(data, ui.cid), f), saved = k.days[DAY];
+  const chkTna = eqMulti ? (saved && saved.classTna && String(saved.tna) === String(parseNum(d.tna)) ? saved.classTna : null) : tna;
+  const r = calc(k.spb, so, k.intervals, kdef(k), wi ? wi.w : null), mm = chkTna ? navMismatch(chkTna, so, d.nav) : null;
   return `<div class="total"><span class="l">Total number of baskets</span><span class="v num">${fmtN(r.baskets, 0)}</span></div>
     <div class="working num">${fmtN(so, 4)} shares ÷ ${fmtN(k.spb, 4)} per basket = ${fmtN(r.raw, 2)} → rounded to ${fmtN(r.baskets, 0)}</div>
     ${wi ? `<div class="wacbox">${ic('percent', 15)}<span><b>WAC on · class weight ${(wi.w * 100).toFixed(4)}%</b> (this class's Total Net Assets ÷ all classes of the fund). Each % interval = baskets × % × weight; the original figure is shown small.
@@ -985,7 +1005,7 @@ function saveDay() {
   const day = DAY, at = new Date().toISOString(), navStr = clean(D.draft.nav, 30).replace(/,/g, ''), valDate = /^\d{4}-\d{2}-\d{2}$/.test(D.draft.valDate || '') ? D.draft.valDate : '';
   const k = KL(data, cid, fid, kid), r = calc(k.spb, so, k.intervals, kdef(k), kw(F(data, cid, fid), k, tna));
   D.dirty = false;
-  commit(d => { const x = KL(d, cid, fid, kid); if (!x) return; x.days[day] = { tna, nav, navStr, so, at, valDate, src: 'manual' }; x.days = cleanDays(x.days); },
+  commit(d => { const x = KL(d, cid, fid, kid); if (!x) return; const prev = x.days[day]; x.days[day] = { tna, nav, navStr, so, at, valDate, src: 'manual', ...(prev && prev.classTna && prev.tna === tna ? { classTna: prev.classTna } : {}) }; x.days = cleanDays(x.days); },
     r ? `Saved — ${fmtN(r.baskets, 0)} baskets for ${k.name}` : 'Saved');
 }
 async function copyResult() {
@@ -1053,7 +1073,8 @@ async function importData(file) {
     const li = Object.keys(f.imports || {}).sort().pop(); if (li && li !== DAY) f.imports[DAY] = f.imports[li];
   }));
   const clients = nd.clients, colors = nd.colors;
-  commit(d0 => { d0.clients = clone(clients); d0.colors = clone(colors); }, 'Data imported');
+  commit(d0 => { d0.clients = clone(clients); d0.colors = clone(colors); d0.std8 = nd.std8; }, 'Data imported');
+  setTimeout(ensureStd8, 300);
   closeModal(); go(null);
 }
 /* ===================== FORMS (add / edit) ===================== */
@@ -1090,7 +1111,7 @@ const checkFund = v => !v.fundId ? 'Please type the Fund ID.' : !v.name ? 'Pleas
 const ACTIONS = {
   addClient: () => form({ icon: 'building', title: 'Add a client', ok: 'Add client', fields: [{ key: 'name', label: 'Client name', ph: 'e.g. BlackRock', max: 120 },
       { key: 'source', label: 'How today\'s data comes in', value: 'json', options: SOURCES, hint: 'Decides the upload button shown on each fund.' }],
-    onOk: v => { if (!v.name) return 'Please type the client name.'; const id = uid(); commit(d => d.clients.push({ id, name: v.name, source: SOURCES[v.source] ? v.source : 'json', funds: [] }), `${v.name} added`); } }),
+    onOk: v => { if (!v.name) return 'Please type the client name.'; const id = uid(); commit(d => d.clients.push({ id, framework: 'default', defB: 1, name: v.name, source: SOURCES[v.source] ? v.source : 'json', funds: [] }), `${v.name} added`); } }),
   editClient: cid => { const c = C(data, cid); form({ icon: 'pencil', title: 'Edit client', fields: [{ key: 'name', label: 'Client name', value: c.name, max: 120 },
       { key: 'source', label: 'How today\'s data comes in', value: c.source, options: SOURCES }],
     danger: { label: 'Delete client', onClick: () => deleteClient(cid) },
@@ -1411,6 +1432,14 @@ document.addEventListener('keydown', e => {
   if (/^[0-9]$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') press('⌫');
 });
 
+/* ===================== STANDARD SET-UP (one time) =====================
+   Every client on the Default framework (Interval 1 = 1 basket) and every class on 1, 2, 3, 4, 5, 10, 50 % (Intervals 2–8).
+   Runs once for the team (flag std8 in the shared data); also re-runs after importing an older backup. */
+function ensureStd8() {
+  if (data.std8 || !session.key) return;
+  commit(d => { if (d.std8) return; d.clients.forEach(c => { c.framework = 'default'; if (!(c.defB >= 0)) c.defB = 1; c.funds.forEach(f => f.classes.forEach(k => { k.intervals = [...CONFIG.defaultIntervals]; })); }); d.std8 = true; },
+    'All funds set to 8 intervals: Default + 1, 2, 3, 4, 5, 10, 50%');
+}
 /* ===================== START ===================== */
 let started = false;
 function startApp() {
@@ -1426,7 +1455,7 @@ function startApp() {
     if (ui.drawer) { ui.drawer.draft = { tna: '', nav: '', so: '' }; ui.drawer.dirty = false; }
     render(); toast('New day — enter today\'s figures');
   }, 20000);
-  if (mode() === 'live') pull(true, true);
+  if (mode() === 'live') pull(true, true).then(ensureStd8); else ensureStd8();
   setInterval(() => pull(false), CONFIG.pollSeconds * 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(false); });
 }
